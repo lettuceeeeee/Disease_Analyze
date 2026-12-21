@@ -1,0 +1,17 @@
+/实验数据/
+/课程设计要求.pdf
+/题目六.docx
+/data/
+/results/
+/logs/
+/report/
+.env*
+.venv/
+.vscode/
+__pycache__/
+.pytest_cache/
+.ipynb_checkpoints/
+*.pyc
+*.pkl
+*.gz
+*.zip

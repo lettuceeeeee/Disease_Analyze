@@ -1,0 +1,5 @@
+seed: 42
+raw: 实验数据
+ppi_min_score: 700
+test_fraction: 0.30
+folds: 5
