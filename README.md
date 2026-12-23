@@ -79,3 +79,76 @@ python main.py
 - `data/features/base_features.csv` 包含全体基因的六维基础特征。交叉验证使用 src.features.fusion 的 read 读取此表和 cv_go.csv，调用 cv_fold(base, cv, k) 取得当前折的训练和验证数据。
 - `data/features/features.csv` 为课程要求的七维特征与标签表。仅按 outer_go.csv 的既定切分使用，禁止在该表上重新随机划分或直接进行交叉验证。
 - `results/tables/` 中 dataset_summary.csv 包括独立划分和各折计数，其余统计仅用训练样本。相关性采用 Spearman，正负组比较采用双侧 Mann–Whitney U，Cliff's delta 为正表示正例倾向于更大。两张检验表各自进行 BH 校正。GO 相似度依赖训练正例，相关检验只作探索性描述。缺失统计将无注释、表达未达阈值、孤点及其他零值分列。
+
+## 训练集基线
+
+在特征融合完成后运行 `python -m src.baselines` 获取三个诊断对照及四个初始模型，运行 `python -m src.baselines --search` 做 55 组参数的五折网格搜索。两次分别写入 results/baselines 下的 initial 和 tuned 目录，同类任务不要并发。模型选择按平均 AUROC、平均 AP 降序，再按网格顺序。LR 和 SVM 在每折内部标准化。覆盖对照为仅输入有无网络连接、GO 注释、表达数据的逻辑回归。SVM 使用决策值。
+
+确认 status.json 的 state 为 completed 后再使用 summary.csv 和 fold_metrics.csv。search.csv 逐组保存，oof.csv 为所选参数的折外评分。各指标按折等权平均，SD 为样本标准差，Hits@20 对并列名次折算。PR 梯形面积与 AP 分列，离散评分尤其要注意二者差异。调参用过的折外成绩存在选择偏差，不能充当独立测试。运行 `python -m pytest -q` 复核已生成的折外预测。
+
+## 训练折网络传播与评分融合
+
+网格搜索完成后执行 `python -m src.propagation_cv` 试跑，执行 `python -m src.propagation_cv --full` 正式运行。两者分别在 results/propagation/pilot 和 full 写入结果。每种校正每折分别置换 50、200 次，主重启概率为 0.5，0.3 和 0.7 仅用于原始 RWR 敏感性分析。status.json 显示 completed 后再使用 summary.csv、fold_metrics.csv、diagnostics.csv 和 oof.csv，并执行 `python -m pytest -q`。
+
+固定全图，传播只使用当前拟合折的正例作种子。条件置换仅在拟合折内进行，分别按度数及度数与 GO BP 术语数联合分层，分界点为 1、5、16、64。校正分是实际传播值相对于置换分布的中秩百分位，无显著性或概率含义。diagnostics 中 frozen_layers 是标签单一的层数，fixed_seeds 为其中无法置换的正例数。
+
+在每个验证折内将 LR 或 XGB 的折外评分与传播值分别转为中秩百分位并等权平均。原始传播没有可达种子时只用分类器百分位，校正融合在真实和置换传播均不可达时同样回退。low_auroc 对应度 1–15，high_auroc 对应度至少 16，孤点单列并记录各折规模。这是已知网络上的回顾性验证，分类器沿用训练集网格搜索参数，不读取独立测试标签。
+
+## 置换稳定性与探索性部分校正
+
+两次传播任务都完成后执行 `python -m src.correction_analysis`，输出在 results/propagation/comparison。stability.csv 为逐折 Spearman、前 20 名重合比例和指标变化的五折平均，边界同分均分席位。两次实验共用种子，部分置换相同，只反映置换次数敏感性。
+
+partial.csv 比较 0、0.1、0.25、0.5、0.75、1 六个校正权重。RWR 组在原始与校正网络百分位间线性插值。LR 和 XGB 组在相应的两个融合端点间插值，保留各端点既有的不可达回退。weight=0.5 且两端可达时，分类器占 50%，原始传播与校正传播各占 25%。该网格在试跑后增加，属于探索分析。
+
+paired_auc.csv 针对相同基因的固定折外评分，按折、标签分层有放回重采样 2,000 次，对五折平均 AUROC 差值取 2.5% 和 97.5% 分位数。区间未包含重新调参、权重筛选、网络相关性或多重比较的影响。不要将这些区间解释为独立验证的显著性检验。
+
+## 七组特征消融
+
+执行 `python -m src.ablation` 固定使用七维模型最优参数，执行 `python -m src.ablation --retune` 在每种特征组合上重新搜索各模型的相同参数网格。N 代表四项网络特征，E 代表两项表达特征，G 代表对应训练折 GO 相似度。两轮的 LR 和 XGB 使用相同的五折划分。results/ablation 下 fixed 与 retuned 分别保存搜索记录、各折成绩、汇总和折外预测。status.json 中 state 为 completed 后再读取，difference_from_all 为该组合减全特征的平均 AUROC。运行 `python -m pytest -q` 可重新验证。
+
+## 大候选集与稳健性实验
+
+1. 正式传播完成后运行 `python -m src.recovery`。每折以留出基因和未入选主实验的 12,393 个基因共同排名。按 ID 排除该折拟合基因及独立测试基因，传播仍使用完整无标签图结构。只用拟合折正例构建 GO 与网络传播，在扩大后的集合内重新计算百分位。沿用开发集调参结果。results/recovery 下 candidates_0.csv 至 candidates_4.csv 记录各折排名输入和评分，summary.csv 为五折等权平均。未标记项只作竞争背景，评估目标是找回隐藏的关联记录。各折共享背景，不能将五折命中合并视作独立验证。并列跨越 K 时按名额比例折算。预期随机命中数为 K 乘隐藏正例比例。
+2. `python -m src.expression_sensitivity` 在相同五折和固定参数下替换表达特征。absolute 取效应绝对值，fdr_mask 用 BH 校正值筛选但保留原 p 的负对数，age_sex 同时替换回归系数与 p 值，age_sex_fdr 再以其校正值筛选。结果见 results/expression_sensitivity。
+3. 确认 recovery 完成后执行 `python -m src.robustness`。permutation 以 3 个独立新种子重复每折 200 次条件置换，固定大候选集和分类器。negative 保持原验证折、正例、模型和置换种子不变，每折使用 10 个新种子重新抽取等量训练负例并重建特征；这些负例可能来自扩展背景，因此只在平衡验证折评价。两组的绝对命中数和 AP 不能直接横比。spearman 和 overlap20 相对各自原始实验计算。results/robustness 中 fold_metrics.csv 为逐折记录，by_seed.csv 为五折均值，summary.csv 为跨种子汇总。确认 status.json 为 completed 后再使用最终结果。
+
+## 独立测试
+
+在开发实验完成后先运行 `python -m src.holdout --freeze`，核对 results/holdout/protocol.json 中的数据、源代码校验值、软件版本、参数及主要比较。随后执行一次 `python -m src.holdout`。该目录保留首次运行记录，程序拒绝重复启动或覆盖。复现实验使用另一个干净的工作副本，保持既定数据和切分不变。
+
+1. 训练使用 cv_go.csv 全部 4,624 个基因，按训练正例重算 GO 特征并与 outer_go.csv 交叉核验。所有测试基因都排除在模型拟合、传播种子和置换池外。基因间的无标签网络关系仍可用。程序保存四个七维分类器，重新载入并校验预测，写出无标签 predictions.csv，登记 sealed.json 后才读取测试标签评价。
+2. status.json 为 completed 后读取 summary.csv。auprc 为梯形面积，ap 为平均精确率。Precision、Recall、F1 和混淆矩阵统一按当前候选集评分的中秩百分位 ≥ 0.5 计算，并列保留，供平衡测试集排序比较。native_thresholds.csv 另列分类器默认阈值。排名分数不能解释为致病概率。subgroups.csv 中样本单一类别的组留空。diagnostics.csv 给出传播收敛与回退情况。
+3. paired_auc.csv 的 primary 行比较部分联合校正与原始 XGBoost + RWR 融合。按类别分层，同一组基因权重用于各方法，对固定评分重采样 5,000 次，取 AUROC 差值的百分位区间。共享网络产生的基因相关性和重训变异未包含在内。其他比较仅作辅助解释。按课程规则在四个七维分类器中按测试 AUROC 选择 trained_model.pkl，区分测试择优和预先指定的拓展模型。运行 `python -m pytest -q` 复核文件和主要统计结果。
+
+## 最终拓展模型 V7
+
+完成上述首次独立评价后，以下命令可以复现开发集上的四轮分析。已固定最终配置时可直接跳至最后一条命令。
+
+```powershell
+python -m src.refine --screen
+python -m src.refine
+python -m src.weighted
+python -m src.adaptive
+python -m src.round4
+python -m src.final_model
+```
+
+前三轮依次比较连续度数校正与融合权重、STRING 边权与重启率、负例集成与分组融合。第四轮在三组五折内比较 27 组融合参数，另设 5、10、20 次集成等固定对照。每次只使用当前拟合基因构建 GO 参考、传播种子和置换池。开发结果按顺序保存在 results 下的 refinement、weighted、adaptive、round4 目录。
+
+最终方案采用第四轮 bags20 配置，20 个负例重抽分类器使用相同正例，线性 STRING 权重，重启率 0.5，200 次分层置换。分组逻辑融合的输入包括集成评分、除以度数平方根的传播评分、联合校正评分和直接正例邻居数除以度数平方根。四个分量转为正态分位，网络信息缺失时相应输入置零。分组切点为 1 和 16，收缩强度为 10。四折交叉拟合得到融合系数。
+
+results/final_v7 保存单独的拓展模型及原测试集补充评价，首次结果保留在 results/holdout。运行脚本拒绝覆盖已有方案。补充评价沿用原测试基因，不能作为新的独立验证。程序先核对模型重载和排名，再按原顺序配对评价。summary.csv 分列 AUROC、梯形 AUPRC 和 AP，paired_auc.csv 记录 5,000 次分层配对重采样的 AUROC 差值区间。
+
+仅加载可信的本地模型。模型包包含分类器、系数、训练参考 ID、固定网络中未拟合节点的特征与原始传播分量。调用时传入完整候选集合，集合变化会改变排名分位，不能分批独立打分再拼接。下例复现补充评价的预测。
+
+```python
+import pickle
+from src.final_model import FILE, OUT, predict
+from src.features.fusion import read
+
+with FILE.open("rb") as f:
+    model = pickle.load(f)
+scores = predict(model, read(OUT / "predictions.csv").index)
+```
+
+执行 `python -m pytest -q` 检查输出。数据、模型包和日志只保存在本地。
